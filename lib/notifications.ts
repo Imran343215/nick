@@ -4,19 +4,9 @@ import Order from "@/models/Order";
 import { formatPrice } from "@/lib/utils";
 
 /**
- * New-order notifications (email + WhatsApp) sent to the shop admin after a
- * successful checkout. Everything is optional and driven from environment
- * variables so the site keeps working even when none are configured:
- *
- *   ADMIN_EMAIL                 → where the order email notification is sent
- *   ADMIN_WHATSAPP              → any phone (mobile or WhatsApp Business) that
- *                                 receives the order notification
- *
- *   Email (SMTP, via nodemailer):
- *     SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM
- *
- *   WhatsApp (Twilio Conversations / Messages API):
- *     TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM
+ * Messages sent once an order is paid: email to the admin and the customer,
+ * SMS to the customer. Each one is tracked separately, so a retry only resends
+ * what failed. Unconfigured channels are skipped. See .env.local.example.
  */
 
 interface OrderLike {
@@ -27,119 +17,152 @@ interface OrderLike {
   quantity?: number;
   customerName?: string;
   customerEmail?: string;
+  customerPhone?: string;
   shippingAddress?: string;
+  notifiedAt?: Date | null;
 }
 
-/** Claim a one-time notification slot so concurrent webhooks/syncs don't double-send. */
-async function claimNotification(orderId: unknown): Promise<boolean> {
-  const claimed = await Order.updateOne(
-    { _id: orderId, notifiedAt: { $eq: null } },
-    { $set: { notifiedAt: new Date() } }
-  ).exec();
-  return claimed.modifiedCount > 0;
-}
+type Channel = "adminEmail" | "customerEmail" | "customerSms";
 
-async function releaseNotification(orderId: unknown): Promise<void> {
-  await Order.updateOne({ _id: orderId }, { $set: { notifiedAt: null } }).exec();
-}
-
-function emailConfigured(): boolean {
-  return Boolean(process.env.ADMIN_EMAIL && process.env.SMTP_HOST);
-}
-
-function whatsappConfigured(): boolean {
-  return Boolean(
-    process.env.ADMIN_WHATSAPP &&
-      process.env.TWILIO_ACCOUNT_SID &&
-      process.env.TWILIO_AUTH_TOKEN &&
-      process.env.TWILIO_WHATSAPP_FROM
-  );
-}
-
-function orderSummary(order: OrderLike): string {
+function orderDetails(order: OrderLike): string {
   return [
-    `New order received 🛍️`,
-    ``,
-    `Order number: ${order.orderNumber ?? "—"}`,
-    `Item: ${order.productName ?? "—"}`,
+    `Order number: ${order.orderNumber}`,
+    `Item: ${order.productName}`,
     `Quantity: ${order.quantity ?? 1}`,
     `Total: ${formatPrice(Number(order.total ?? 0))}`,
-    `Customer: ${order.customerName ?? "—"} (${order.customerEmail ?? "—"})`,
     order.shippingAddress ? `Delivery: ${order.shippingAddress}` : null,
   ]
-    .filter((line) => line !== null)
+    .filter(Boolean)
     .join("\n");
 }
 
-async function sendAdminEmail(order: OrderLike): Promise<void> {
-  if (!emailConfigured()) return;
+async function sendEmail(to: string, subject: string, text: string): Promise<void> {
+  const port = Number(process.env.SMTP_PORT || 587);
   const transporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: Number(process.env.SMTP_PORT || 587) === 465,
+    port,
+    secure: port === 465,
     auth:
       process.env.SMTP_USER && process.env.SMTP_PASS
         ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
         : undefined,
+    connectionTimeout: 10_000,
+    socketTimeout: 10_000,
   });
   await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER || "no-reply@itechnick.local",
-    to: process.env.ADMIN_EMAIL,
-    subject: `New order ${order.orderNumber ?? ""} placed`,
-    text: `${orderSummary(order)}\n\nLog in to the admin area to fulfil it.`,
+    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    to,
+    subject,
+    text,
   });
 }
 
-async function sendAdminWhatsApp(order: OrderLike): Promise<void> {
-  if (!whatsappConfigured()) return;
-  const target = process.env.ADMIN_WHATSAPP!.replace(/[^+\d]/g, "");
-  const from = process.env.TWILIO_WHATSAPP_FROM!.replace(/[^+\d]/g, "");
-  const body = `whatsapp:+${target}`;
-  const url = `https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`;
-  const auth = btoa(`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`);
-  const payload = new URLSearchParams({
-    From: `whatsapp:+${from}`,
-    To: body,
-    Body: orderSummary(order),
-  });
-  const res = await fetch(url, {
+/** UK mobile as 447xxxxxxxxx, or null for anything else. */
+function ukMobile(phone?: string): string | null {
+  const digits = (phone ?? "").replace(/\D/g, "").replace(/^0(?=7)/, "44");
+  return /^447\d{9}$/.test(digits) ? digits : null;
+}
+
+async function sendSms(destination: string, content: string): Promise<void> {
+  const res = await fetch("https://api.thesmsworks.co.uk/v1/message/send", {
     method: "POST",
     headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Authorization: `Basic ${auth}`,
+      "Content-Type": "application/json",
+      Authorization: process.env.SMSWORKS_JWT!,
     },
-    body: payload.toString(),
+    body: JSON.stringify({
+      sender: process.env.SMS_SENDER || "iTECHNICK",
+      destination,
+      content,
+    }),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`Twilio returned ${res.status}: ${detail.slice(0, 300)}`);
+    throw new Error(`The SMS Works returned ${res.status}: ${detail.slice(0, 300)}`);
+  }
+}
+
+/** The messages that apply to this order with the current configuration. */
+function messagesFor(order: OrderLike): [Channel, () => Promise<void>][] {
+  const messages: [Channel, () => Promise<void>][] = [];
+  const email = Boolean(process.env.SMTP_HOST);
+  const adminEmail = process.env.ADMIN_EMAIL;
+  const { customerEmail } = order;
+  const mobile = ukMobile(order.customerPhone);
+
+  if (email && adminEmail) {
+    messages.push(["adminEmail", () =>
+      sendEmail(
+        adminEmail,
+        `New order ${order.orderNumber}`,
+        `New order received.\n\n${orderDetails(order)}\n` +
+          `Customer: ${order.customerName} (${customerEmail})\n` +
+          `Phone: ${order.customerPhone ?? "not given"}`
+      ),
+    ]);
+  }
+  if (email && customerEmail) {
+    messages.push(["customerEmail", () =>
+      sendEmail(
+        customerEmail,
+        `Your order ${order.orderNumber} is confirmed`,
+        `Hi ${order.customerName},\n\nThank you for your order. We have received your payment.\n\n${orderDetails(order)}`
+      ),
+    ]);
+  }
+  if (process.env.SMSWORKS_JWT && mobile) {
+    messages.push(["customerSms", () =>
+      sendSms(
+        mobile,
+        `Thank you for your order ${order.orderNumber}. We have received your payment of ${formatPrice(Number(order.total ?? 0))}.`
+      ),
+    ]);
+  }
+  return messages;
+}
+
+/** Sends one message unless it was already sent. Returns false if it failed. */
+async function sendOnce(
+  orderId: unknown,
+  channel: Channel,
+  send: () => Promise<void>
+): Promise<boolean> {
+  const field = `notifications.${channel}`;
+  try {
+    // Claim first so the webhook and success-page sync cannot both send.
+    const claim = await Order.updateOne(
+      { _id: orderId, [field]: null },
+      { $set: { [field]: new Date() } }
+    ).exec();
+    if (claim.modifiedCount === 0) return true;
+    try {
+      await send();
+    } catch (err) {
+      await Order.updateOne({ _id: orderId }, { $unset: { [field]: 1 } }).exec();
+      throw err;
+    }
+    return true;
+  } catch (err) {
+    console.error(`[notify] ${channel} failed:`, err);
+    return false;
   }
 }
 
 /**
- * Send the admin an email + WhatsApp message for a newly paid order.
- * Safe to call from the Stripe webhook and/or the success-page sync route:
- * it only sends once per order and never throws (so a notification problem
- * cannot break checkout).
+ * Send any new-order messages not yet sent. Never throws, so it cannot break
+ * checkout; returns false if something should be retried.
  */
-export async function ensureOrderNotified(order: OrderLike): Promise<void> {
-  if (!order?._id) return;
-  if (!emailConfigured() && !whatsappConfigured()) {
-    // Nothing is configured — nothing to send, and nothing to retry later.
-    return;
-  }
+export async function ensureOrderNotified(order: OrderLike): Promise<boolean> {
+  if (!order?._id || order.notifiedAt) return true;
   try {
     await connectDB();
-    if (!(await claimNotification(order._id))) return; // already notified
-
-    try {
-      await sendAdminEmail(order);
-      await sendAdminWhatsApp(order);
-    } catch (sendErr) {
-      console.error("[notify] sending admin order notification failed:", sendErr);
-      await releaseNotification(order._id); // allow a later retry
-    }
   } catch (err) {
-    console.error("[notify] ensureOrderNotified failed:", err);
+    console.error("[notify] database unavailable:", err);
+    return false;
   }
+  const results = await Promise.all(
+    messagesFor(order).map(([channel, send]) => sendOnce(order._id, channel, send))
+  );
+  return results.every(Boolean);
 }

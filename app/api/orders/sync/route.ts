@@ -25,9 +25,10 @@ export async function POST(request: Request) {
     const order = await Order.findOne({ stripeSessionId: sessionId, clerkUserId: userId }).exec();
     if (!order) return NextResponse.json({ ok: false, error: "Order not found for this account." }, { status: 404 });
 
-    if (stripeSession.payment_status === "paid" && order.paymentStatus !== "paid") {
+    if (stripeSession.payment_status === "paid") {
       order.paymentStatus = "paid";
       if (typeof stripeSession.payment_intent === "string") order.stripePaymentIntentId = stripeSession.payment_intent;
+      if (stripeSession.customer_details?.phone) order.customerPhone = stripeSession.customer_details.phone;
       await order.save();
       await ensureOrderNotified(order.toObject());
     }

@@ -50,6 +50,8 @@ export async function POST(request: Request) {
       const session = await stripe.checkout.sessions.create({
         mode: "payment",
         customer_email: customerEmail,
+        // Collect a mobile number for the order confirmation SMS.
+        phone_number_collection: { enabled: true },
         line_items: [{
           price_data: {
             currency: "gbp",

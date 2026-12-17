@@ -27,11 +27,11 @@ export async function POST(request: Request) {
           $set: {
             paymentStatus: "paid",
             clerkUserId: metadata.clerkUserId,
+            customerPhone: session.customer_details?.phone ?? undefined,
             stripePaymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : undefined,
           },
           $setOnInsert: {
             orderNumber: metadata.orderNumber ?? `IT-${session.id.slice(-10).toUpperCase()}`,
-            clerkUserId: metadata.clerkUserId,
             productId: metadata.productId,
             productName: metadata.productName ?? "Product",
             quantity: 1,
@@ -49,7 +49,10 @@ export async function POST(request: Request) {
       ).exec();
 
       const order = await Order.findOne({ stripeSessionId: session.id }).lean().exec();
-      if (order) await ensureOrderNotified(order);
+      // A non-2xx reply makes Stripe retry; only unsent messages are resent.
+      if (order && !(await ensureOrderNotified(order))) {
+        return new NextResponse("Notification failed, please retry.", { status: 500 });
+      }
     }
     if (event.type === "checkout.session.expired") {
       const session = event.data.object as Stripe.Checkout.Session;

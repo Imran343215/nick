@@ -11,6 +11,7 @@ export interface IOrder {
   currency: "gbp";
   customerName: string;
   customerEmail: string;
+  customerPhone?: string;
   shippingAddress?: string;
   shippingCarrier?: string;
   shippingNumber?: string;
@@ -18,7 +19,10 @@ export interface IOrder {
   stripePaymentIntentId?: string;
   paymentStatus: "pending" | "paid" | "failed";
   fulfillmentStatus: "pending" | "processing" | "shipped" | "completed" | "cancelled";
+  /** Set by the old notification code; such orders are never re-notified. */
   notifiedAt?: Date;
+  /** When each new-order message was sent. */
+  notifications?: { adminEmail?: Date; customerEmail?: Date; customerSms?: Date };
   /** Issued automatically when the order is delivered (fulfilment completed). */
   invoiceNumber?: string;
   invoicedAt?: Date;
@@ -38,6 +42,7 @@ const OrderSchema = new Schema<IOrder>(
     currency: { type: String, enum: ["gbp"], default: "gbp" },
     customerName: { type: String, required: true, trim: true },
     customerEmail: { type: String, required: true, lowercase: true, trim: true },
+    customerPhone: { type: String, trim: true },
     shippingAddress: { type: String, trim: true },
     shippingCarrier: { type: String, trim: true },
     shippingNumber: { type: String, trim: true },
@@ -50,6 +55,11 @@ const OrderSchema = new Schema<IOrder>(
       default: "pending",
     },
     notifiedAt: { type: Date },
+    notifications: {
+      adminEmail: { type: Date },
+      customerEmail: { type: Date },
+      customerSms: { type: Date },
+    },
     invoiceNumber: { type: String, unique: true, sparse: true, index: true },
     invoicedAt: { type: Date },
   },
