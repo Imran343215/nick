@@ -5,6 +5,7 @@ import RepairBooking from "@/models/RepairBooking";
 import { validateRepairCoupon } from "@/lib/repair-coupons";
 import { clean, generateTrackingId, validateEmail } from "@/lib/utils";
 import { jsonWithCors, handleOptions } from "@/lib/cors";
+import { sendAdminPush } from "@/lib/push";
 
 export const dynamic = "force-dynamic";
 
@@ -177,6 +178,12 @@ export async function POST(request: Request) {
       status: "new",
       agreedToTerms,
     });
+
+    await sendAdminPush(
+      `New repair booking ${booking.bookingNumber}`,
+      `${brandName} ${deviceName} · ${customerName}`,
+      { type: "repair", bookingNumber: booking.bookingNumber }
+    );
 
         return jsonWithCors(
       { ok: true, booking: serializeBooking(booking.toObject()) },

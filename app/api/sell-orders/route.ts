@@ -7,6 +7,7 @@ import SellQuestion from "@/models/SellQuestion";
 import { computeQuote, resolveAdjustment } from "@/lib/sell-quote";
 import { clean, generateTrackingId, validateEmail } from "@/lib/utils";
 import { jsonWithCors, handleOptions } from "@/lib/cors";
+import { sendAdminPush } from "@/lib/push";
 
 export const dynamic = "force-dynamic";
 
@@ -189,6 +190,12 @@ export async function POST(request: Request) {
       status: "new",
       agreedToTerms,
     });
+
+    await sendAdminPush(
+      `New sell request ${order.orderNumber}`,
+      `${brandName} ${deviceName} · quote £${Number(finalQuote).toFixed(2)} · ${customerName}`,
+      { type: "sell", orderNumber: order.orderNumber }
+    );
 
     return jsonWithCors({ ok: true, order: serializeOrder(order.toObject()) }, { status: 201 });
   } catch (err) {

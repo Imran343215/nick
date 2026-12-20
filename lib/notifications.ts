@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import { connectDB } from "@/lib/db";
 import Order from "@/models/Order";
 import { formatPrice } from "@/lib/utils";
+import { sendAdminPush } from "@/lib/push";
 
 /**
  * Messages sent once an order is paid: email to the admin and the customer,
@@ -22,7 +23,7 @@ interface OrderLike {
   notifiedAt?: Date | null;
 }
 
-type Channel = "adminEmail" | "customerEmail" | "customerSms";
+type Channel = "adminEmail" | "customerEmail" | "customerSms" | "adminPush";
 
 function orderDetails(order: OrderLike): string {
   return [
@@ -91,6 +92,14 @@ function messagesFor(order: OrderLike): [Channel, () => Promise<void>][] {
   const { customerEmail } = order;
   const mobile = ukMobile(order.customerPhone);
 
+  // Phone alert for the admin app. Does nothing if no phone is registered.
+  messages.push(["adminPush", async () => {
+    if (!(await sendAdminPush(
+      `New order ${order.orderNumber}`,
+      `${order.productName} · ${formatPrice(Number(order.total ?? 0))} · ${order.customerName}`,
+      { type: "order", orderNumber: order.orderNumber }
+    ))) throw new Error("push failed");
+  }]);
   if (email && adminEmail) {
     messages.push(["adminEmail", () =>
       sendEmail(

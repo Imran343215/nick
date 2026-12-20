@@ -22,7 +22,7 @@ export interface IOrder {
   /** Set by the old notification code; such orders are never re-notified. */
   notifiedAt?: Date;
   /** When each new-order message was sent. */
-  notifications?: { adminEmail?: Date; customerEmail?: Date; customerSms?: Date };
+  notifications?: { adminEmail?: Date; customerEmail?: Date; customerSms?: Date; adminPush?: Date };
   /** Issued automatically when the order is delivered (fulfilment completed). */
   invoiceNumber?: string;
   invoicedAt?: Date;
@@ -59,6 +59,7 @@ const OrderSchema = new Schema<IOrder>(
       adminEmail: { type: Date },
       customerEmail: { type: Date },
       customerSms: { type: Date },
+      adminPush: { type: Date },
     },
     invoiceNumber: { type: String, unique: true, sparse: true, index: true },
     invoicedAt: { type: Date },
