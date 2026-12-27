@@ -23,8 +23,7 @@ export default function Header({ brand }: { brand?: HeaderBrand }) {
 
   const name = brand?.name || "iTECHNICK LTD";
   const initials = brand?.initials || "iT";
-  const logoUrl = brand?.logoUrl || "";
-  const [firstWord, ...restWords] = name.split(" ");
+  const logoUrl = brand?.logoUrl || "/image_86d0d65e.png";
 
   return (
     <header className="header">
@@ -36,12 +35,6 @@ export default function Header({ brand }: { brand?: HeaderBrand }) {
           ) : (
             <span className="nav__brand-icon" aria-hidden="true">{initials}</span>
           )}
-          <span className="nav__brand-name">
-            {firstWord}
-            {restWords.length > 0 && (
-              <small>{" "}{restWords.join(" ")}</small>
-            )}
-          </span>
         </div>
 
         <ul className={`nav__links${open ? " nav__links--open" : ""}`}>

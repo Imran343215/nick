@@ -4307,9 +4307,9 @@ img {
 
 /* Custom logo in the header (set from Theme customizer) */
 .nav__logo {
-  height: 42px;
+  height: 72px;
   width: auto;
-  max-width: 160px;
+  max-width: 210px;
   object-fit: contain;
   border-radius: 8px;
 }
